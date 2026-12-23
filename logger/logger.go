@@ -27,6 +27,7 @@ type Logger struct {
 
 	fileWriter    io.Writer
 	consoleWriter io.Writer
+	fileEnabled   bool
 
 	mu          sync.RWMutex
 	name        string
@@ -70,18 +71,32 @@ func InitLogger(cfg *conf.LogConf) error {
 
 // NewLogger 创建新的日志器
 func NewLogger(cfg *conf.LogConf) (*Logger, error) {
+	if cfg.Dir == "" {
+		cfg.Dir = "./logs/"
+	}
+	name := strings.ToLower(cfg.Name)
+	if name == "" {
+		name = "app"
+	}
 	// 确保日志目录存在
 	if err := os.MkdirAll(cfg.Dir, 0755); err != nil {
 		return nil, fmt.Errorf("创建日志目录失败: %v", err)
 	}
 
-	// 控制台输出
-	consoleWriter := os.Stdout
+	// 控制台输出（按配置启用）
+	var consoleWriter io.Writer = io.Discard
+	if cfg.Console {
+		consoleWriter = os.Stdout
+	}
 
-	// 文件输出
-	fileWriter, err := createLogFile(cfg.Dir, cfg.Name)
-	if err != nil {
-		return nil, fmt.Errorf("创建日志文件失败: %v", err)
+	// 文件输出（按配置启用）
+	var fileWriter io.Writer = io.Discard
+	if cfg.File {
+		fw, err := createLogFile(cfg.Dir, name)
+		if err != nil {
+			return nil, fmt.Errorf("创建日志文件失败: %v", err)
+		}
+		fileWriter = fw
 	}
 
 	// 创建多输出写入器
@@ -91,21 +106,25 @@ func NewLogger(cfg *conf.LogConf) (*Logger, error) {
 		level:         cfg.Level,
 		fileWriter:    fileWriter,
 		consoleWriter: consoleWriter,
+		fileEnabled:   cfg.File,
 		logDir:        cfg.Dir,
-		name:          strings.ToLower(cfg.Name),
+		name:          name,
 		currentDate:   time.Now().Format("2006-01-02"),
 		onRemote:      cfg.Remote,
 		endpoint:      cfg.Endpoint,
 	}
 
-	// 创建不同级别的日志器
-	logger.infoLogger = log.New(multiWriter, "[INFO] ", log.LstdFlags)
-	logger.warnLogger = log.New(multiWriter, "[WARN] ", log.LstdFlags)
-	logger.errorLogger = log.New(multiWriter, "[ERROR] ", log.LstdFlags)
-	logger.fatalLogger = log.New(multiWriter, "[FATAL] ", log.LstdFlags)
-	logger.debugLogger = log.New(multiWriter, "[DEBUG] ", log.LstdFlags)
+	logger.rebuildLoggers(multiWriter)
 
 	return logger, nil
+}
+
+func (l *Logger) rebuildLoggers(w io.Writer) {
+	l.infoLogger = log.New(w, "[INFO] ", log.LstdFlags)
+	l.warnLogger = log.New(w, "[WARN] ", log.LstdFlags)
+	l.errorLogger = log.New(w, "[ERROR] ", log.LstdFlags)
+	l.fatalLogger = log.New(w, "[FATAL] ", log.LstdFlags)
+	l.debugLogger = log.New(w, "[DEBUG] ", log.LstdFlags)
 }
 
 // createLogFile 创建日志文件
@@ -121,39 +140,38 @@ func createLogFile(logDir, name string) (io.Writer, error) {
 	return file, nil
 }
 
-// checkAndRotateLog 检查并轮转日志文件
-func (l *Logger) checkAndRotateLog() error {
-	today := time.Now().Format("2006-01-02")
-	if l.currentDate != today {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-
-		if l.currentDate != today {
-			// 关闭旧文件
-			if closer, ok := l.fileWriter.(io.Closer); ok {
-				closer.Close()
-			}
-
-			// 创建新文件
-			newFileWriter, err := createLogFile(l.logDir, l.name)
-			if err != nil {
-				return err
-			}
-
-			l.fileWriter = newFileWriter
-			l.currentDate = today
-
-			// 重新创建多输出写入器
-			multiWriter := io.MultiWriter(l.consoleWriter, l.fileWriter)
-
-			l.infoLogger = log.New(multiWriter, "[INFO] ", log.LstdFlags)
-			l.warnLogger = log.New(multiWriter, "[WARN] ", log.LstdFlags)
-			l.errorLogger = log.New(multiWriter, "[ERROR] ", log.LstdFlags)
-			l.fatalLogger = log.New(multiWriter, "[FATAL] ", log.LstdFlags)
-			l.debugLogger = log.New(multiWriter, "[DEBUG] ", log.LstdFlags)
-		}
+// checkAndRotateLog 检查并按天轮转日志文件。
+// 写入路径在读锁内调用，轮转在写锁内替换 logger 与文件句柄，保证不会写已关闭文件。
+func (l *Logger) checkAndRotateLog() {
+	if !l.fileEnabled {
+		return
 	}
-	return nil
+	today := time.Now().Format("2006-01-02")
+
+	l.mu.RLock()
+	needRotate := l.currentDate != today
+	l.mu.RUnlock()
+	if !needRotate {
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.currentDate == today {
+		return
+	}
+
+	// 先创建新文件，成功后再关闭旧文件，避免创建失败导致日志不可写
+	newFileWriter, err := createLogFile(l.logDir, l.name)
+	if err != nil {
+		return
+	}
+	if closer, ok := l.fileWriter.(io.Closer); ok {
+		_ = closer.Close()
+	}
+	l.fileWriter = newFileWriter
+	l.currentDate = today
+	l.rebuildLoggers(io.MultiWriter(l.consoleWriter, l.fileWriter))
 }
 
 func (l *Logger) sendToRemote(level, name, out string) {
@@ -169,7 +187,10 @@ func (l *Logger) sendToRemote(level, name, out string) {
 	utils.HttpPost(l.endpoint, nil, jsonBytes)
 }
 
-func (l *Logger) loggerFor(level vars.LogLevel) (*log.Logger, string) {
+func (l *Logger) loggerFor(level vars.LogLevel, fatal bool) (*log.Logger, string) {
+	if fatal {
+		return l.fatalLogger, "FATAL"
+	}
 	switch level {
 	case vars.DEBUG:
 		return l.debugLogger, "DEBUG"
@@ -185,20 +206,21 @@ func (l *Logger) loggerFor(level vars.LogLevel) (*log.Logger, string) {
 }
 
 func (l *Logger) output(level vars.LogLevel, out string, fatal bool) {
+	// 轮转在写锁内完成，写入在读锁内完成，避免写入被替换/关闭的旧文件；
+	// 同时 level 的读取与 SetLevel 的写入也被同一把锁保护。
+	l.checkAndRotateLog()
+
+	l.mu.RLock()
 	if !fatal && l.level > level {
+		l.mu.RUnlock()
 		return
 	}
-
-	_ = l.checkAndRotateLog()
-	logger, levelName := l.loggerFor(level)
-	if fatal {
-		logger = l.fatalLogger
-		levelName = "FATAL"
-	}
+	logger, levelName := l.loggerFor(level, fatal)
 	if l.onRemote {
 		go l.sendToRemote(levelName, l.name, out)
 	}
 	_ = logger.Output(3, out)
+	l.mu.RUnlock()
 
 	if fatal {
 		os.Exit(1)
@@ -290,6 +312,8 @@ func (l *Logger) GetLevel() vars.LogLevel {
 
 // Close 关闭日志器
 func (l *Logger) Close() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	if closer, ok := l.fileWriter.(io.Closer); ok {
 		return closer.Close()
 	}

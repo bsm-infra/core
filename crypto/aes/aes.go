@@ -140,9 +140,14 @@ func _PKCS5UnPadding(origData []byte) []byte {
 		return origData
 	}
 	unpadding := int(origData[length-1])
-	if unpadding <= 0 || unpadding > length {
+	if unpadding <= 0 || unpadding > aes.BlockSize || unpadding > length {
 		// 填充字节非法：既可能是空数据，也可能是用错误密钥解密出的乱码。
-		return origData
+		return nil
+	}
+	for i := length - unpadding; i < length; i++ {
+		if int(origData[i]) != unpadding {
+			return nil
+		}
 	}
 	return origData[:(length - unpadding)]
 }
@@ -153,7 +158,10 @@ func _PKCS5UnPadding(origData []byte) []byte {
 // key: 加密密钥
 // 返回: Base64编码的密文
 func AesEncryptECB(origData []byte, key []byte) (data string) {
-	cipher, _ := aes.NewCipher(generateKey(key))
+	cipher, err := aes.NewCipher(generateKey(key))
+	if err != nil {
+		return ""
+	}
 	length := (len(origData) + aes.BlockSize) / aes.BlockSize
 	plain := make([]byte, length*aes.BlockSize)
 	copy(plain, origData)
@@ -162,9 +170,9 @@ func AesEncryptECB(origData []byte, key []byte) (data string) {
 		plain[i] = pad
 	}
 	encrypted := make([]byte, len(plain))
-	// 分组分块加密
-	for bs, be := 0, cipher.BlockSize(); bs <= len(origData); bs, be = bs+cipher.BlockSize(), be+cipher.BlockSize() {
-		cipher.Encrypt(encrypted[bs:be], plain[bs:be])
+	// 分组分块加密（按明文补齐后的块数循环，避免依赖原始长度）
+	for bs := 0; bs < len(plain); bs += cipher.BlockSize() {
+		cipher.Encrypt(encrypted[bs:bs+cipher.BlockSize()], plain[bs:bs+cipher.BlockSize()])
 	}
 
 	data = base64.StdEncoding.EncodeToString(encrypted)
@@ -174,25 +182,26 @@ func AesEncryptECB(origData []byte, key []byte) (data string) {
 // AesDecryptECB AES ECB模式解密
 // encrypted: Base64编码的密文
 // key: 解密密钥
-// 返回: 解密后的明文数据
+// 返回: 解密后的明文数据；密文非法或填充非法时返回 nil
 func AesDecryptECB(encrypted string, key []byte) (decrypted []byte) {
-	decodedCiphertext, _ := base64.StdEncoding.DecodeString(encrypted)
-	cipher, _ := aes.NewCipher(generateKey(key))
+	decodedCiphertext, err := base64.StdEncoding.DecodeString(encrypted)
+	if err != nil {
+		return nil
+	}
+	if len(decodedCiphertext) == 0 || len(decodedCiphertext)%aes.BlockSize != 0 {
+		return nil
+	}
+	cipher, err := aes.NewCipher(generateKey(key))
+	if err != nil {
+		return nil
+	}
 	decrypted = make([]byte, len(decodedCiphertext))
 	// 分组分块解密
-	for bs, be := 0, cipher.BlockSize(); bs < len(decodedCiphertext); bs, be = bs+cipher.BlockSize(), be+cipher.BlockSize() {
-		cipher.Decrypt(decrypted[bs:be], decodedCiphertext[bs:be])
+	for bs := 0; bs < len(decodedCiphertext); bs += cipher.BlockSize() {
+		cipher.Decrypt(decrypted[bs:bs+cipher.BlockSize()], decodedCiphertext[bs:bs+cipher.BlockSize()])
 	}
 
-	trim := 0
-	if n := len(decrypted); n > 0 {
-		padding := int(decrypted[n-1])
-		if padding > 0 && padding <= n {
-			trim = n - padding
-		}
-	}
-
-	return decrypted[:trim]
+	return _PKCS5UnPadding(decrypted)
 }
 
 // generateKey 生成标准长度的密钥

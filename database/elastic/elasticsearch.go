@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,7 @@ func (es *ES) CreateDocument(index string, id string, doc *any) {
 	var buf bytes.Buffer
 	if err := json.NewEncoder(&buf).Encode(doc); err != nil {
 		log.Println("Elastic NewEncoder:", err)
+		return
 	}
 	// Set up the request object.
 	req := esapi.IndexRequest{
@@ -60,7 +62,11 @@ func (es *ES) CreateDocument(index string, id string, doc *any) {
 	// Perform the request with the client.
 	res, err := req.Do(context.Background(), es.Client)
 	if err != nil {
-		log.Println("Elastic Error:", res.String())
+		log.Println("Elastic Error:", err)
+		return
+	}
+	if res == nil {
+		return
 	}
 	defer res.Body.Close()
 
@@ -76,21 +82,12 @@ func (es *ES) CreateDocument(index string, id string, doc *any) {
 // update 更新一个文档，如果文档不存在就返回错误
 // delete 删除一个文档，如果要删除的文档id不存在，就返回错误
 func (es *ES) Batch(index string, documens []map[string]any, action string) {
-	log.SetFlags(0)
-
 	var (
 		countSuccessful uint64
 
 		err error
 	)
 
-	// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
-	//
-	// Create the BulkIndexer
-	//
-	// NOTE: For optimal performance, consider using a third-party JSON decoding package.
-	//       See an example in the "benchmarks" folder.
-	//
 	bi, err := esutil.NewBulkIndexer(esutil.BulkIndexerConfig{
 		Index:         index,             // The default index name
 		Client:        es.Client,         // The Elasticsearch client
@@ -99,15 +96,18 @@ func (es *ES) Batch(index string, documens []map[string]any, action string) {
 		FlushInterval: 30 * time.Second,  // The periodic flush interval
 	})
 	if err != nil {
-		log.Fatalf("Error creating the indexer: %s", err)
+		log.Printf("Error creating the indexer: %s", err)
+		return
 	}
 
 	for _, doc := range documens {
-		id := doc["id"].(string)
+		// id 缺失或非字符串时不 panic，交给 ES 自动生成文档 ID
+		id, _ := doc["id"].(string)
 		// Prepare the data payload: encode article to JSON
 		data, err := json.Marshal(doc)
 		if err != nil {
-			log.Fatalf("Cannot encode documen %s: %s", id, err)
+			log.Printf("Cannot encode document %s: %s", id, err)
+			continue
 		}
 
 		// >>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>
@@ -162,6 +162,30 @@ func (es *ES) Batch(index string, documens []map[string]any, action string) {
 	}
 }
 
+// bufferResponse 读取并关闭底层响应体，再将内容回填为可重复读取的 Body，
+// 避免在函数内 defer Close 后把已关闭的 Body 返回给调用方。
+func bufferResponse(res *esapi.Response, err error) (*esapi.Response, error) {
+	if err != nil {
+		if res != nil && res.Body != nil {
+			_ = res.Body.Close()
+		}
+		return nil, err
+	}
+	if res == nil || res.Body == nil {
+		return res, nil
+	}
+	data, readErr := io.ReadAll(res.Body)
+	closeErr := res.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
+	res.Body = io.NopCloser(bytes.NewReader(data))
+	return res, nil
+}
+
 func (es *ES) Search(index string, query map[string]any) (res *esapi.Response, err error) {
 	var buf bytes.Buffer
 	if err = json.NewEncoder(&buf).Encode(query); err != nil {
@@ -178,12 +202,7 @@ func (es *ES) Search(index string, query map[string]any) (res *esapi.Response, e
 		es.Client.Search.WithSort("time:desc"),
 		es.Client.Search.WithPretty(),
 	)
-	if err != nil {
-		return
-	}
-	defer res.Body.Close()
-
-	return
+	return bufferResponse(res, err)
 }
 
 // 删除 index 根据 索引名 id
@@ -193,12 +212,7 @@ func (es *ES) Delete(index, idx string) (res *esapi.Response, err error) {
 		idx,   // Document ID
 		es.Client.Delete.WithRefresh("true"),
 	)
-	if err != nil {
-		return
-	}
-	defer res.Body.Close()
-
-	return
+	return bufferResponse(res, err)
 }
 
 func (es *ES) DeleteByQuery(index []string, query map[string]any) (res *esapi.Response, err error) {
@@ -211,10 +225,5 @@ func (es *ES) DeleteByQuery(index []string, query map[string]any) (res *esapi.Re
 		index,
 		&buf,
 	)
-	if err != nil {
-		return
-	}
-	defer res.Body.Close()
-
-	return
+	return bufferResponse(res, err)
 }

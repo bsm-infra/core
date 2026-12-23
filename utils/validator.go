@@ -6,19 +6,18 @@ import (
 	"unicode"
 )
 
+// 预编译正则，避免每次调用重复编译。
+var (
+	emailPattern  = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`)
+	mobilePattern = regexp.MustCompile(`^1[3-9]\d{9}$`)
+)
+
 // IsEmail 验证是否是邮箱格式
 func IsEmail(email string) bool {
 	if strings.TrimSpace(email) == "" {
 		return false
 	}
-
-	// 邮箱正则表达式
-	pattern := `^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`
-	matched, err := regexp.MatchString(pattern, email)
-	if err != nil {
-		return false
-	}
-	return matched
+	return emailPattern.MatchString(email)
 }
 
 // IsMobile 验证是否是手机号（中国手机号格式）
@@ -26,14 +25,8 @@ func IsMobile(mobile string) bool {
 	if strings.TrimSpace(mobile) == "" {
 		return false
 	}
-
-	// 中国手机号正则表达式：1开头，第二位3-9，后面9位数字
-	pattern := `^1[3-9]\d{9}$`
-	matched, err := regexp.MatchString(pattern, mobile)
-	if err != nil {
-		return false
-	}
-	return matched
+	// 中国手机号：1开头，第二位3-9，后面9位数字
+	return mobilePattern.MatchString(mobile)
 }
 
 // IsNumber 验证是否是纯数字

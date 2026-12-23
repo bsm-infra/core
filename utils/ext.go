@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func If(condition bool, trueValue, falseValue any) any {
@@ -14,13 +16,14 @@ func If(condition bool, trueValue, falseValue any) any {
 	return falseValue
 }
 
-// 如果首字母是小写字母, 则变换为大写字母
+// FirstToUpper 将字符串的首字母转为大写，其余字符保持不变。
+// 按 rune 处理，支持 UTF-8 多字节字符，不会截断字符。
 func FirstToUpper(str string) string {
 	if str == "" {
 		return ""
 	}
-
-	return strings.ToUpper(str[:1]) + strings.ToLower(str[1:])
+	r, size := utf8.DecodeRuneInString(str)
+	return string(unicode.ToUpper(r)) + str[size:]
 }
 
 func ParseParams(in map[string]string) map[string]any {

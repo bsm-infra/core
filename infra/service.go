@@ -7,6 +7,7 @@ import (
 
 	"github.com/bsm-infra/core/printer"
 	"github.com/bsm-infra/core/utils"
+	"github.com/bsm-infra/core/vars"
 	clientv3 "go.etcd.io/etcd/client/v3"
 )
 
@@ -19,7 +20,11 @@ type service struct{}
 
 func (s *service) Register(cli *clientv3.Client, serviceName string, port string) error {
 	lease := clientv3.NewLease(cli)
-	grantResp, err := lease.Grant(context.TODO(), 5)
+	ttl := vars.ServiceLease
+	if ttl <= 0 {
+		ttl = 60
+	}
+	grantResp, err := lease.Grant(context.TODO(), ttl)
 	if err != nil {
 		return err
 	}
@@ -45,10 +50,12 @@ func (s *service) Register(cli *clientv3.Client, serviceName string, port string
 	go func() {
 		for keepAliveResp := range keepAliveChan {
 			if keepAliveResp == nil {
-				log.Println("LeaseKeepAlive", "Failed")
+				log.Printf("[BSM Register] LeaseKeepAlive Failed, key=%s", key)
 				return
 			}
 		}
+		// keepalive 通道关闭说明租约已失效/连接断开，注册键将被 etcd 回收
+		log.Printf("[BSM Register] Lease keepalive closed, key=%s", key)
 	}()
 	return nil
 }

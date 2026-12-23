@@ -29,7 +29,7 @@ func ParseMetaCtx(ctx context.Context, opts *ParseOptions) (*token.Claims, error
 		return nil, errcode.ErrTokenAuthNotFound
 	}
 
-	claims, err := token.New(env.Runtime.JwtSecretKey).ParseJwt(Authorizations[0])
+	claims, err := token.New(env.NewEnv().JwtSecretKey).ParseJwt(Authorizations[0])
 	if err != nil {
 		return nil, err
 	}
@@ -60,9 +60,14 @@ func checkRole(claims *token.Claims, roleKey, roleValue string) bool {
 	if roleValue == "" {
 		return true
 	}
-	if role, exists := claims.Extend[roleKey]; !exists || role != roleValue {
-		return false
-	} else {
+	// 优先匹配标准 Role 字段，兼容历史使用 Extend[roleKey] 存放角色的令牌
+	if claims.Role == roleValue {
 		return true
 	}
+	if claims.Extend != nil {
+		if role, exists := claims.Extend[roleKey]; exists && role == roleValue {
+			return true
+		}
+	}
+	return false
 }

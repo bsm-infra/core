@@ -48,12 +48,15 @@ func (reply *Reply) Error(ctx *gin.Context, err error) {
 	r := Reply{
 		Code:    500,
 		Details: "",
-		Message: err.Error(),
+		Message: "Internal Server Error",
 		Timeseq: time.Now().UnixMilli(),
 	}
-	if e, ok := status.FromError(err); ok {
-		r.Code = int32(e.Code())
-		r.Message = e.Message()
+	if err != nil {
+		r.Message = err.Error()
+		if e, ok := status.FromError(err); ok {
+			r.Code = int32(e.Code())
+			r.Message = e.Message()
+		}
 	}
 	ctx.JSON(200, r)
 }

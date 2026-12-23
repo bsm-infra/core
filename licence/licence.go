@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bsm-infra/core/crypto/aes"
@@ -54,6 +55,7 @@ type Licence struct {
 var (
 	des_key            string
 	des_iv             string
+	argsMu             sync.RWMutex
 	args               map[string]string
 	Check_Licence_File bool = true // 是否检查部署授权文件
 )
@@ -66,8 +68,22 @@ const (
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
 func init() {
-	des_key = base64.StdEncoding.EncodeToString([]byte(SignKey))
-	des_iv = base64.StdEncoding.EncodeToString([]byte(SignKey[:16]))
+	initLicenceKey()
+}
+
+// initLicenceKey 初始化授权加解密密钥。
+// 优先读取环境变量 BSM_LicenceKey（生产环境建议设置独立密钥），未设置时回退到内置 SignKey 以保持兼容。
+func initLicenceKey() {
+	key := os.Getenv("BSM_LicenceKey")
+	if key == "" {
+		key = SignKey
+	}
+	// AES 密钥必须是 16/24/32 字节，否则回退默认值
+	if len(key) != 16 && len(key) != 24 && len(key) != 32 {
+		key = SignKey
+	}
+	des_key = base64.StdEncoding.EncodeToString([]byte(key))
+	des_iv = base64.StdEncoding.EncodeToString([]byte(key[:16]))
 }
 
 func WatchCheckLicence(licPath, licName string) {
@@ -83,7 +99,13 @@ func GetArgs(licPath, licName string) map[string]string {
 	if !CheckLicence(licPath, licName) {
 		exit()
 	}
-	return args
+	argsMu.RLock()
+	defer argsMu.RUnlock()
+	out := make(map[string]string, len(args))
+	for k, v := range args {
+		out[k] = v
+	}
+	return out
 }
 
 func exit() {
@@ -109,9 +131,15 @@ func CheckLicence(licPath, licName string) bool {
 		return false
 	}
 
-	args = l.Args
+	if !l.VerifyLicence(licName) {
+		return false
+	}
 
-	return l.VerifyLicence(licName)
+	argsMu.Lock()
+	args = l.Args
+	argsMu.Unlock()
+
+	return true
 }
 
 // --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -168,10 +196,12 @@ func DecodeLicence(content string, licence *Licence) error {
 		return errors.New("授权文件无效")
 	}
 
-	if txt := DecryptStr(content); len(txt) > 0 {
-		if err := json.Unmarshal([]byte(txt), licence); err != nil {
-			return err
-		}
+	txt := DecryptStr(content)
+	if len(txt) == 0 {
+		return errors.New("授权文件解密失败")
+	}
+	if err := json.Unmarshal([]byte(txt), licence); err != nil {
+		return err
 	}
 
 	return nil

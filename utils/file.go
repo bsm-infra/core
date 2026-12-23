@@ -21,9 +21,12 @@ func StringToFile(path, content string) error {
 	if err != nil {
 		return fmt.Errorf("os.Create create file %s error: %w", path, err)
 	}
-	defer f.Close()
 	if _, err = io.WriteString(f, content); err != nil {
+		_ = f.Close()
 		return fmt.Errorf("io.WriteString to %s error: %w", path, err)
+	}
+	if err = f.Close(); err != nil {
+		return fmt.Errorf("close file %s error: %w", path, err)
 	}
 	return nil
 }
@@ -48,10 +51,16 @@ func CopyFile(src, dst string) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer destination.Close()
 
 	nBytes, err := io.Copy(destination, source)
-	return nBytes, err
+	if err != nil {
+		_ = destination.Close()
+		return nBytes, err
+	}
+	if err = destination.Close(); err != nil {
+		return nBytes, err
+	}
+	return nBytes, nil
 }
 
 func FileSize(fp string) string {

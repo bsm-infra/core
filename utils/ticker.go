@@ -16,9 +16,8 @@ func SetInterval(what func(), delay time.Duration) chan bool {
 	ticker := time.NewTicker(delay)
 	stopIt := make(chan bool)
 	go func() {
-
+		defer ticker.Stop()
 		for {
-
 			select {
 			case <-stopIt:
 				return
@@ -26,7 +25,6 @@ func SetInterval(what func(), delay time.Duration) chan bool {
 				what()
 			}
 		}
-
 	}()
 
 	// return the bool channel to use it as a stopper

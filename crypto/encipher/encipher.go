@@ -75,7 +75,7 @@ func AesEncryptCBC(plan []byte) (string, error) {
 }
 
 func AesDecryptCBC(cryted string) (b []byte, err error) {
-	if (JwtSecretLen == 16 || JwtSecretLen == 24 || JwtSecretLen == 32) == false {
+	if !(JwtSecretLen == 16 || JwtSecretLen == 24 || JwtSecretLen == 32) {
 		return nil, errcode.ErrTokenSecretKey
 	}
 	// 转成字节数组
@@ -90,6 +90,10 @@ func AesDecryptCBC(cryted string) (b []byte, err error) {
 	}
 	// 获取秘钥块的长度
 	blockSize := block.BlockSize()
+	// 密文必须非空且为块大小的整数倍，否则 CryptBlocks 会 panic
+	if len(crytedByte) == 0 || len(crytedByte)%blockSize != 0 {
+		return nil, errcode.ErrTokenDataInvalid
+	}
 	// 加密模式
 	blockMode := cipher.NewCBCDecrypter(block, JwtSecret[:blockSize])
 	// 创建数组
@@ -111,8 +115,9 @@ func PKCS7Padding(ciphertext []byte, blocksize int) []byte {
 	return append(ciphertext, padtext...)
 }
 
-// PKCS7UnPadding 去除PKCS7填充
-// bug:runtime error: slice bounds out of range [:-22]
+// PKCS7UnPadding 去除PKCS7填充。
+// 填充字节数必须在 [1, blocksize] 之间，且所有填充字节必须等于填充长度，
+// 否则视为非法填充（例如密钥错误导致的乱码），返回 nil。
 func PKCS7UnPadding(origData []byte, blocksize int) []byte {
 	// 检查块大小是否有效
 	if blocksize <= 0 {
@@ -120,7 +125,7 @@ func PKCS7UnPadding(origData []byte, blocksize int) []byte {
 	}
 
 	// 检查原始数据是否为空
-	if origData == nil || len(origData) == 0 {
+	if len(origData) == 0 {
 		return nil
 	}
 
@@ -133,13 +138,20 @@ func PKCS7UnPadding(origData []byte, blocksize int) []byte {
 	// 获取填充字节数
 	unpadding := int(origData[length-1])
 
-	// 检查去填充后数据长度是否有效
-	if length-unpadding <= 0 {
+	// 填充长度必须在 [1, blocksize] 范围内
+	if unpadding < 1 || unpadding > blocksize {
 		return nil
 	}
 
-	// 返回去除填充后的数据
-	return origData[:(length - unpadding)]
+	// 校验所有填充字节
+	for i := length - unpadding; i < length; i++ {
+		if int(origData[i]) != unpadding {
+			return nil
+		}
+	}
+
+	// 返回去除填充后的数据（允许明文为空）
+	return origData[:length-unpadding]
 }
 
 func ParseTokenAes(token string) (*types.JwtClaims, error) {
@@ -149,9 +161,13 @@ func ParseTokenAes(token string) (*types.JwtClaims, error) {
 		return nil, err
 	}
 
-	var ac *types.JwtClaims
-	err = json.Unmarshal(data, &ac)
-	if err != nil {
+	// 使用值类型接收，避免明文为 "null" 时得到 nil 指针导致后续解引用 panic
+	var ac types.JwtClaims
+	if err := json.Unmarshal(data, &ac); err != nil {
+		return nil, errcode.ErrTokenAuthParseFail
+	}
+	// 明文必须是一个 JSON 对象（而非 null / 空内容）
+	if len(data) == 0 || strings.TrimSpace(string(data)) == "null" || ac.ExpiresAt == 0 {
 		return nil, errcode.ErrTokenAuthParseFail
 	}
 
@@ -160,5 +176,5 @@ func ParseTokenAes(token string) (*types.JwtClaims, error) {
 		return nil, errcode.ErrTokenAuthExpire
 	}
 
-	return ac, nil
+	return &ac, nil
 }

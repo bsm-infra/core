@@ -32,7 +32,7 @@ func JwtAuth(time_verify bool) gin.HandlerFunc {
 		// 检测是否需要验证token时间
 		if time_verify {
 			// 判断时间claims.ExpiresAt
-			isExpire, err := token.New(env.Runtime.JwtSecretKey).IsExpired(authHeader)
+			isExpire, err := token.New(env.NewEnv().JwtSecretKey).IsExpired(authHeader)
 			if err != nil {
 				log.Println("token解析异常:", err)
 				c.JSON(http.StatusUnauthorized, gin.H{"error": "Token is required"})
@@ -48,7 +48,7 @@ func JwtAuth(time_verify bool) gin.HandlerFunc {
 		}
 
 		// 提取Token
-		claims, err := token.New(env.Runtime.JwtSecretKey).ParseJwt(authHeader)
+		claims, err := token.New(env.NewEnv().JwtSecretKey).ParseJwt(authHeader)
 		if err != nil || claims == nil {
 			log.Printf("提取token异常:%v\n", err)
 			c.JSON(http.StatusUnauthorized, gin.H{"error": "Token is required"})

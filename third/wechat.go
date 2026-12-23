@@ -62,7 +62,7 @@ func WeChatPKCS7Unpad(data []byte, blockSize int) ([]byte, error) {
 	}
 	c := data[len(data)-1]
 	n := int(c)
-	if n == 0 || n > len(data) {
+	if n == 0 || n > blockSize || n > len(data) {
 		return nil, ErrInvalidPKCS7Padding
 	}
 	for i := len(data) - n; i < len(data); i++ {

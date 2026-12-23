@@ -66,7 +66,8 @@ func (t *tokenJwt) GenerateJwt(id uint, identity, client, role string, owner any
 // 并对 token 为 nil、err 为 nil 等异常路径做了防护，避免 panic。
 func (t *tokenJwt) ParseJwt(tokenstring string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(tokenstring, &Claims{}, func(token *jwt.Token) (any, error) {
-		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+		// 仅允许 HS256，防止算法混淆（如降级为 none / 改用其他 HMAC 变体）
+		if token.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return []byte(t.SecretKey), nil

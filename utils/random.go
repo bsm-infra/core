@@ -28,22 +28,23 @@ func randomFromCharset(l int, charset string) string {
 	return string(result)
 }
 
-// RandomString 生成字母数字混合的随机字符串
+// RandomString 生成字母数字混合的随机字符串（基于 math/rand/v2，非密码学安全；
+// 令牌、密码、密钥等安全敏感场景请使用 CryptoRandomHex / CryptoRandomBase64）。
 func RandomString(l int) string {
 	return randomFromCharset(l, charsetAlphanumeric)
 }
 
-// RandomPureString 生成纯字母的随机字符串
+// RandomPureString 生成纯字母的随机字符串（非密码学安全，安全场景请使用 CryptoRandom*）
 func RandomPureString(l int) string {
 	return randomFromCharset(l, charsetLetters)
 }
 
-// RandomPureUpString 生成纯大写字母的随机字符串
+// RandomPureUpString 生成纯大写字母的随机字符串（非密码学安全，安全场景请使用 CryptoRandom*）
 func RandomPureUpString(l int) string {
 	return randomFromCharset(l, charsetUpper)
 }
 
-// RandomNumber 生成纯数字字符串
+// RandomNumber 生成纯数字字符串（非密码学安全，安全场景请使用 CryptoRandom*）
 func RandomNumber(l int) string {
 	return randomFromCharset(l, charsetDigits)
 }

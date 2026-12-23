@@ -4,11 +4,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"net/http"
@@ -31,6 +33,10 @@ type (
 	Service struct {
 		GrpcSrv *grpc.Server // gRPC服务器实例
 		Opts    *Options     // 服务配置选项
+
+		mu       sync.Mutex
+		register *ServiceRegister // etcd 注册句柄，供 Stop 时撤销租约
+		httpSrv  *http.Server     // HTTP 网关实例，供 Stop 时优雅关闭
 	}
 
 	// Options 服务配置选项
@@ -63,6 +69,12 @@ func Addr(ip string, port int) string {
 func (s *Service) Start() {
 	printer.Info("[BSM - %s] Service Starting ...", vars.ServiceKey)
 
+	// 先监听端口，失败时不产生需要清理的 etcd 注册残留
+	tcpListen, err := net.Listen("tcp", s.Opts.Addr)
+	if err != nil {
+		panic(err)
+	}
+
 	// 注册到etcd
 	if s.Opts.MsConf != nil && s.Opts.MsConf.Enable {
 		if s.Opts.EtcdClient == nil {
@@ -74,15 +86,18 @@ func (s *Service) Start() {
 		methods := FoundGrpcMethods(s.GrpcSrv)
 
 		// 设置路由键
-		routerKey := vars.ServiceRootPrefix + "Router/" + env.Runtime.Workspace + "/" + strings.ToLower(vars.ServiceKey) + "/" + s.Opts.Addr
+		routerKey := vars.ServiceRootPrefix + "Router/" + env.NewEnv().Workspace + "/" + strings.ToLower(vars.ServiceKey) + "/" + s.Opts.Addr
 
 		// 使用租约注册到etcd
 		register, err := RegisterService(s.Opts.EtcdClient, routerKey, methods, vars.ServiceLease)
 		if err != nil {
 			log.Panicf("[ERROR] %s Service Register:%s \n", vars.ServiceKey, err.Error())
 		}
+		s.mu.Lock()
+		s.register = register
+		s.mu.Unlock()
 
-		anonKey := vars.ServiceRootPrefix + "Router/" + env.Runtime.Workspace + "/"
+		anonKey := vars.ServiceRootPrefix + "Router/" + env.NewEnv().Workspace + "/"
 
 		register.SetAnonymous(anonKey, s.Opts.MsConf.Anonymous)
 
@@ -91,14 +106,9 @@ func (s *Service) Start() {
 	}
 
 	// 启动gRPC服务
-	tcpListen, err := net.Listen("tcp", s.Opts.Addr)
-	if err != nil {
-		panic(err)
-	}
-
 	go func() {
 		if err := s.GrpcSrv.Serve(tcpListen); err != nil {
-			panic(err)
+			log.Printf("[BSM - %s] Grpc Serve Error: %v", vars.ServiceKey, err)
 		}
 	}()
 	printer.Success("[BSM - %s] Grpc %s Runing Success !", vars.ServiceKey, s.Opts.Addr)
@@ -119,8 +129,12 @@ func (s *Service) Start() {
 // grpcAddr: gRPC服务地址
 // httpAddr: HTTP服务地址
 func (s *Service) Gateway(grpcAddr string, httpAddr string) {
-	// 定义上下文
-	_, cancel := context.WithCancel(s.Opts.GatewayCtx)
+	// 定义上下文（GatewayCtx 未设置时使用 Background，避免 nil 父上下文 panic）
+	parent := s.Opts.GatewayCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 
 	// 带超时的HTTP服务，不因HTTP启动失败而导致panic
@@ -130,8 +144,12 @@ func (s *Service) Gateway(grpcAddr string, httpAddr string) {
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
-	if err := srv.ListenAndServe(); err != nil {
+	s.mu.Lock()
+	s.httpSrv = srv
+	s.mu.Unlock()
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		printer.Error("[BSM - %s] Http Serve Error: %v", vars.ServiceKey, err)
 	}
 }
@@ -146,9 +164,26 @@ func (s *Service) Use(initFunc func() error) {
 	}
 }
 
-// Stop 优雅停止服务
+// Stop 优雅停止服务（关闭 HTTP 网关、停止 gRPC、撤销 etcd 租约）
 func (s *Service) Stop() {
-	s.GrpcSrv.GracefulStop()
+	s.mu.Lock()
+	reg := s.register
+	httpSrv := s.httpSrv
+	s.mu.Unlock()
+
+	if httpSrv != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = httpSrv.Shutdown(ctx)
+		cancel()
+	}
+	if s.GrpcSrv != nil {
+		s.GrpcSrv.GracefulStop()
+	}
+	if reg != nil {
+		if err := reg.Close(); err != nil {
+			log.Printf("[BSM - %s] Service Deregister Error: %v", vars.ServiceKey, err)
+		}
+	}
 }
 
 // FoundGrpcMethods 发现gRPC服务中的所有方法

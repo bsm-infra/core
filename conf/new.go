@@ -50,19 +50,105 @@ func New(srvKey string, cfg any) {
 		log.Fatalf("ERROR: %v", err)
 	}
 
-	// 替换环境变量
-	yamlString := os.ExpandEnv(string(yamlFile))
+	// 替换环境变量：仅替换已定义的环境变量，未定义的 $VAR / ${VAR} 原样保留，
+	// 避免 bcrypt 哈希（$2a$10$...）、密码、DSN 中的 $ 被误替换为空串。
+	yamlString := expandEnvKeepMissing(string(yamlFile))
 
-	// 检查配置文件中是否存在Service字段
-	if !strings.Contains(yamlString, "Service:") {
-		log.Fatalln("ERROR: Service Not Nil", cfp)
-	}
-
-	// 解析YAML到配置结构体
-	err = yaml.Unmarshal([]byte(yamlString), cfg)
-	if err != nil {
+	// 解析为 YAML 节点，校验顶层 Service 字段存在后再解码到配置结构体
+	var root yaml.Node
+	if err = yaml.Unmarshal([]byte(yamlString), &root); err != nil {
 		log.Fatalf("ERROR: %v", err)
 	}
+	if !yamlHasTopKey(&root, "Service") {
+		log.Fatalln("ERROR: Service Not Nil", cfp)
+	}
+	if err = root.Decode(cfg); err != nil {
+		log.Fatalf("ERROR: %v", err)
+	}
+}
+
+// yamlHasTopKey 判断 YAML 文档顶层映射是否包含指定 key。
+func yamlHasTopKey(root *yaml.Node, key string) bool {
+	if root == nil {
+		return false
+	}
+	node := root
+	if node.Kind == yaml.DocumentNode {
+		if len(node.Content) == 0 {
+			return false
+		}
+		node = node.Content[0]
+	}
+	if node.Kind != yaml.MappingNode {
+		return false
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return true
+		}
+	}
+	return false
+}
+
+// expandEnvKeepMissing 展开 $VAR / ${VAR} 形式的环境变量；
+// 仅当变量在环境中存在时才替换，否则保留原始文本。
+func expandEnvKeepMissing(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] != '$' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		// ${NAME}
+		if i+1 < len(s) && s[i+1] == '{' {
+			if end := strings.IndexByte(s[i+2:], '}'); end >= 0 {
+				name := s[i+2 : i+2+end]
+				raw := s[i : i+2+end+1]
+				if name != "" {
+					if v, ok := os.LookupEnv(name); ok {
+						b.WriteString(v)
+						i += len(raw)
+						continue
+					}
+				}
+				// 未定义：原样保留
+				b.WriteString(raw)
+				i += len(raw)
+				continue
+			}
+			b.WriteByte('$')
+			i++
+			continue
+		}
+		// $NAME（首字符必须是字母或下划线；$2a$10$ 这类哈希内容原样保留）
+		if i+1 < len(s) && isShellNameStart(s[i+1]) {
+			j := i + 1
+			for j < len(s) && isShellNameChar(s[j]) {
+				j++
+			}
+			name := s[i+1 : j]
+			if v, ok := os.LookupEnv(name); ok {
+				b.WriteString(v)
+			} else {
+				b.WriteString(s[i:j])
+			}
+			i = j
+			continue
+		}
+		b.WriteByte('$')
+		i++
+	}
+	return b.String()
+}
+
+func isShellNameStart(c byte) bool {
+	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isShellNameChar(c byte) bool {
+	return isShellNameStart(c) || (c >= '0' && c <= '9')
 }
 
 // NotNil 验证必需配置项不为空

@@ -34,6 +34,9 @@ func SetOptions(idle, open int, connMax time.Duration, migrate, logStout, debug 
 
 // new grom db.
 func NewPostgreSql(dsn string, options *types.SqlOptions) (*gorm.DB, error) {
+	if options == nil {
+		options = DefaultOptions()
+	}
 	var err error
 
 	gormDb, err := gorm.Open(postgres.New(postgres.Config{

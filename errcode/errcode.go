@@ -3,9 +3,15 @@
 package errcode
 
 import (
+	"sync"
+
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+// errMu 保护 AllErrors 的并发读写：NewError 可能在运行时被并发调用
+// （如 redis、fts 等动态错误消息），而包初始化阶段也会写入。
+var errMu sync.RWMutex
 
 // HTTP请求头相关错误码，起始码:1000
 var (
@@ -84,8 +90,18 @@ var (
 // code: 错误码
 // msg: 错误消息
 func NewError(code int, msg string) error {
+	errMu.Lock()
 	AllErrors[code] = msg
+	errMu.Unlock()
 	return status.New(codes.Code(code), msg).Err()
+}
+
+// ErrorMessage 并发安全地查询错误码对应的消息。
+func ErrorMessage(code int) (string, bool) {
+	errMu.RLock()
+	defer errMu.RUnlock()
+	msg, ok := AllErrors[code]
+	return msg, ok
 }
 
 // ErrFatal 创建致命错误，状态码:500
@@ -107,6 +123,10 @@ func IsErr(err, target error) bool {
 	return status.Code(err) == status.Code(target)
 }
 
+// String 在已有错误上追加消息；err 为 nil 时返回 Unknown 错误，避免 panic。
 func String(err error, msg string) error {
+	if err == nil {
+		return status.New(codes.Unknown, msg).Err()
+	}
 	return status.New(status.Code(err), err.Error()+", "+msg).Err()
 }

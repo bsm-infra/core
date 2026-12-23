@@ -60,6 +60,9 @@ func firstDSN(dsn []string) (string, error) {
 }
 
 func applySqlOptions(gormDb *gorm.DB, options *types.SqlOptions) (*gorm.DB, error) {
+	if options == nil {
+		options = dbsql.DefaultOptions()
+	}
 	if options.Debug {
 		gormDb = gormDb.Debug()
 	}

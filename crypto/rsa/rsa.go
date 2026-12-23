@@ -43,28 +43,42 @@ func Encrypt(pubkey, data string) string {
 	if err != nil {
 		return ""
 	}
-	pub := pubInterface.(*rsa.PublicKey)
+	pub, ok := pubInterface.(*rsa.PublicKey)
+	if !ok {
+		return ""
+	}
 	res, err := rsa.EncryptPKCS1v15(rand.Reader, pub, []byte(data))
 	if err != nil {
 		return ""
 	}
 	return base64.StdEncoding.EncodeToString(res)
 }
+
+// parseRSAPublicKey 解析 RSA 公钥，支持 PEM（PKIX PUBLIC KEY / PKCS1）与裸 DER。
+func parseRSAPublicKey(publicKey []byte) (*rsa.PublicKey, error) {
+	if block, _ := pem.Decode(publicKey); block != nil {
+		publicKey = block.Bytes
+	}
+	if pub, err := x509.ParsePKIXPublicKey(publicKey); err == nil {
+		rsaPub, ok := pub.(*rsa.PublicKey)
+		if !ok {
+			return nil, errors.New("not a valid RSA public key")
+		}
+		return rsaPub, nil
+	}
+	// 兼容 PKCS1 格式公钥
+	if rsaPub, err := x509.ParsePKCS1PublicKey(publicKey); err == nil {
+		return rsaPub, nil
+	}
+	return nil, errors.New("not a valid RSA public key")
+}
+
+// EncryptWithPublicKey 使用 RSA-OAEP(SHA-256) 加密。
+// publicKeyPEM 可为 PEM 编码（PKIX / PKCS1）或裸 DER 字节。
 func EncryptWithPublicKey(publicKeyPEM string, plaintext string) (string, error) {
-	// 解码PEM格式的公钥
-	// block, _ := pem.Decode([]byte(publicKeyPEM))
-	// if block == nil {
-	// 	return "", nil
-	// }
-	pubKey := []byte(publicKeyPEM)
-	// 解析公钥
-	pub, err := x509.ParsePKIXPublicKey(pubKey)
+	rsaPub, err := parseRSAPublicKey([]byte(publicKeyPEM))
 	if err != nil {
 		return "", err
-	}
-	rsaPub, ok := pub.(*rsa.PublicKey)
-	if !ok {
-		return "", errors.New("not a valid RSA public key")
 	}
 	// 将字符串转换为字节数组
 	message := []byte(plaintext)
@@ -77,6 +91,36 @@ func EncryptWithPublicKey(publicKeyPEM string, plaintext string) (string, error)
 	}
 	// 将密文编码为base64字符串
 	return base64.StdEncoding.EncodeToString(ciphertext), nil
+}
+
+// DecryptWithPrivateKey 使用 RSA-OAEP(SHA-256) 解密（与 EncryptWithPublicKey 配对）。
+// privateKeyPEM 可为 PEM 编码（PKCS1 / PKCS8）或裸 DER 字节。
+func DecryptWithPrivateKey(privateKeyPEM string, ciphertext string) (string, error) {
+	raw := []byte(privateKeyPEM)
+	if block, _ := pem.Decode(raw); block != nil {
+		raw = block.Bytes
+	}
+	priv, err := x509.ParsePKCS1PrivateKey(raw)
+	if err != nil {
+		parsed, err2 := x509.ParsePKCS8PrivateKey(raw)
+		if err2 != nil {
+			return "", err
+		}
+		rsaPriv, ok := parsed.(*rsa.PrivateKey)
+		if !ok {
+			return "", errors.New("not a valid RSA private key")
+		}
+		priv = rsaPriv
+	}
+	data, err := base64.StdEncoding.DecodeString(ciphertext)
+	if err != nil {
+		return "", err
+	}
+	plain, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, priv, data, []byte(""))
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
 }
 
 // RSA解密

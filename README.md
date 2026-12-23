@@ -53,9 +53,9 @@ go get github.com/bsm-infra/core@latest
 | `BSM_Workspace` | 工作区名称，决定回退配置文件 | `def` |
 | `BSM_RuntimeMode` | 运行模式，决定配置文件后缀 | `dev` / `prod` |
 | `BSM_Prefix` | 配置根目录（其下 `etc/` 存放 YAML） | `/usr/local/bsm` |
-| `BSM_JwtSecretKey` | JWT 签名密钥（16/24/32 字节） | `your_secret_key_xxx` |
+| `BSM_JwtSecretKey` | JWT 签名密钥（16/24/32 字节）；非 `dev` 模式必须显式配置 | `your_secret_key_xxx` |
 
-配置加载规则：`conf.New(srvKey, &cfg)` 会读取 `${BSM_Prefix}/etc/{srvKey小写}_{mode}.yaml`；文件不存在时回退到 `workspace_{workspace}_{mode}.yaml`。配置文件中的 `${VAR}` 会被 `os.ExpandEnv` 替换。
+配置加载规则：`conf.New(srvKey, &cfg)` 会读取 `${BSM_Prefix}/etc/{srvKey小写}_{mode}.yaml`；文件不存在时回退到 `workspace_{workspace}_{mode}.yaml`。配置文件中的 `$VAR` / `${VAR}` 仅在其已在环境中定义时替换，未定义的原样保留（避免 bcrypt 哈希等含 `$` 的值被误替换）。
 
 ---
 

@@ -107,6 +107,7 @@ func (s *ServiceRegister) SetAnonymous(key string, urls []string) {
 	}
 
 	as = append(clearService(as), urls...)
+	as = cleanAnonymous(as)
 	newAnonymous := strings.Join(as, ",")
 
 	// put anonymous to etcd
@@ -120,13 +121,36 @@ func (s *ServiceRegister) SetAnonymous(key string, urls []string) {
 
 }
 
+// clearService 移除属于当前服务的匿名条目，保留其它服务条目（含长度较短的条目）。
 func clearService(as []string) (out []string) {
 	for _, v := range as {
-		if len(v) >= len(vars.ServiceKey) {
-			if v[0:len(vars.ServiceKey)] != vars.ServiceKey {
-				out = append(out, v)
-			}
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
 		}
+		if v == vars.ServiceKey ||
+			strings.HasPrefix(v, vars.ServiceKey+"/") ||
+			strings.HasPrefix(v, vars.ServiceKey+":") {
+			continue
+		}
+		out = append(out, v)
+	}
+	return
+}
+
+// cleanAnonymous 去空、去重并保持顺序。
+func cleanAnonymous(as []string) (out []string) {
+	seen := make(map[string]struct{}, len(as))
+	for _, v := range as {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
 	}
 	return
 }

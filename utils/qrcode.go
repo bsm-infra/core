@@ -18,6 +18,8 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	_ "image/gif"  // 支持 GIF 格式 Logo 解码
+	_ "image/jpeg" // 支持 JPEG 格式 Logo 解码
 	"image/png"
 	"os"
 
@@ -311,6 +313,8 @@ func GenerateQRCodeWithLogo(content, logoPath string, size ...int) ([]byte, erro
 
 	// 生成二维码图像
 	qrImage := qr.Image(qrSize)
+	qrBounds := qrImage.Bounds()
+	width, height := qrBounds.Dx(), qrBounds.Dy()
 
 	// 读取Logo图片
 	logoFile, err := os.Open(logoPath)
@@ -324,18 +328,35 @@ func GenerateQRCodeWithLogo(content, logoPath string, size ...int) ([]byte, erro
 		return nil, fmt.Errorf("解码Logo图片失败: %w", err)
 	}
 
-	// 计算Logo位置和大小（Logo占二维码的1/5）
-	logoSize := qrSize / 5
-	logoX := (qrSize - logoSize) / 2
-	logoY := (qrSize - logoSize) / 2
-
-	// 创建最终图像
-	finalImage := image.NewRGBA(qrImage.Bounds())
+	// 创建最终图像（以实际图像尺寸为准，内容过长时 qrcode 可能放大图像）
+	finalImage := image.NewRGBA(qrBounds)
 
 	// 绘制二维码
-	for y := 0; y < qrSize; y++ {
-		for x := 0; x < qrSize; x++ {
-			finalImage.Set(x, y, qrImage.At(x, y))
+	for y := 0; y < height; y++ {
+		for x := 0; x < width; x++ {
+			finalImage.Set(x, y, qrImage.At(qrBounds.Min.X+x, qrBounds.Min.Y+y))
+		}
+	}
+
+	// 计算Logo位置和大小（Logo占二维码短边的1/5，并在下方垫白底提升可扫描性）
+	side := width
+	if height < side {
+		side = height
+	}
+	logoSize := side / 5
+	if logoSize <= 0 {
+		logoSize = 1
+	}
+	logoX := (width - logoSize) / 2
+	logoY := (height - logoSize) / 2
+
+	// 白色底衬（四边各扩展1像素）
+	padding := 1
+	for y := logoY - padding; y < logoY+logoSize+padding; y++ {
+		for x := logoX - padding; x < logoX+logoSize+padding; x++ {
+			if x >= 0 && x < width && y >= 0 && y < height {
+				finalImage.Set(x, y, color.White)
+			}
 		}
 	}
 
@@ -344,8 +365,8 @@ func GenerateQRCodeWithLogo(content, logoPath string, size ...int) ([]byte, erro
 	for y := range logoSize {
 		for x := range logoSize {
 			// 计算原始Logo的对应像素
-			origX := x * logoOriginalBounds.Dx() / logoSize
-			origY := y * logoOriginalBounds.Dy() / logoSize
+			origX := logoOriginalBounds.Min.X + x*logoOriginalBounds.Dx()/logoSize
+			origY := logoOriginalBounds.Min.Y + y*logoOriginalBounds.Dy()/logoSize
 			finalImage.Set(logoX+x, logoY+y, logoImage.At(origX, origY))
 		}
 	}
