@@ -1,0 +1,44 @@
+# Build artifacts
+/.builds/
+/dist/
+*.test
+*.out
+coverage.txt
+coverage.html
+# 构建产物：scripts/api-docgen 为独立 module，go build 会在包目录内生成可执行文件
+*.exe
+
+# Runtime data
+*.log
+*.pid
+*.seed
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+/.tmp/
+/tmp/
+
+# Editors and IDEs
+/.idea/
+/.vscode/
+*.code-workspace
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# AI
+/.workbuddy/
+
+# Windows 保留设备名误产生的垃圾文件
+nul
